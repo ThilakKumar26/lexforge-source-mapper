@@ -26,12 +26,15 @@ export interface CitationRef {
 
 export type MatrixRowKind = "obligation" | "conflict" | "unsupported";
 
+export type ReviewGapKind = "feature" | "source";
+
 export type AmendmentImpactKind = "none" | "added" | "changed";
 
 export interface MatrixRow {
   readonly id: string;
   readonly topic: string;
   readonly kind: MatrixRowKind;
+  readonly gapKind?: ReviewGapKind;
   readonly claim: string;
   readonly citations: ReadonlyArray<CitationRef>;
   readonly impact: AmendmentImpactKind;
@@ -51,6 +54,7 @@ export interface WorkaroundItem {
 export interface SpecItem {
   readonly id: string;
   readonly layer: "architecture" | "policy";
+  readonly gapKind?: ReviewGapKind;
   readonly control: string;
   readonly requirement: string;
   readonly citations: ReadonlyArray<CitationRef>;

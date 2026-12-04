@@ -126,8 +126,10 @@ function buildMatrixRows(
       id: "unsupported-response-workflow",
       topic: "Response workflow timing — feature gap",
       kind: "unsupported",
-      claim: UNSUPPORTED_CLAIM_LABEL,
-      citations: [],
+      gapKind: "feature",
+      claim:
+        "Response workflow timing is not specified in the feature description. The cited response obligation remains established.",
+      citations: dedupeCitations(responseClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
   }
@@ -441,12 +443,17 @@ function buildSpec(
 
   const unsupportedRows = matrix.filter((row) => row.kind === "unsupported");
   for (const row of unsupportedRows) {
+    const gapKind = row.gapKind ?? "source";
     spec.push({
       id: `spec-policy-gap-${row.id}`,
       layer: "policy",
-      control: `${row.topic} — source gap`,
-      requirement: UNSUPPORTED_CLAIM_LABEL,
-      citations: [],
+      gapKind,
+      control: gapKind === "feature" ? row.topic : `${row.topic} — source gap`,
+      requirement:
+        gapKind === "feature"
+          ? "Proposed policy: specify response workflow timing in the feature description against the cited response obligation. Missing feature timing does not mean the statutory source is missing."
+          : UNSUPPORTED_CLAIM_LABEL,
+      citations: gapKind === "feature" ? row.citations : [],
       impact: "none",
     });
   }

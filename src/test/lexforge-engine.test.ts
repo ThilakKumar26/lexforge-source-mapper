@@ -99,6 +99,50 @@ describe("LexForge compliance review engine", () => {
     expect(conflicts.some((row) => row.topic === "Possible undue delay in erasure")).toBe(false);
   });
 
+  it("keeps a response timing feature gap distinct from source gaps while preserving the sourced response duty", () => {
+    const review = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
+    const featureGap = review.spec.find(
+      (item) => item.id === "spec-policy-gap-unsupported-response-workflow",
+    );
+    expect(featureGap).toMatchObject({ layer: "policy", gapKind: "feature" });
+    expect(review.matrix.find((row) => row.id === "unsupported-response-workflow")).toMatchObject({
+      gapKind: "feature",
+    });
+    const responseDuty = review.matrix.find(
+      (row) =>
+        row.kind === "obligation" &&
+        row.citations.some(
+          (citation) =>
+            citation.exactQuote ===
+            "The controller shall provide information on action taken on a request within one month (30 days) of receipt of the request.",
+        ),
+    );
+    expect(responseDuty?.citations).toHaveLength(1);
+    expect(featureGap?.citations).toEqual(responseDuty?.citations);
+    const responsePolicy = review.spec.find((item) => item.id === "spec-policy-response-0");
+    expect(responsePolicy?.citations).toEqual(responseDuty?.citations);
+    const sourceGap = review.spec.find((item) => item.id === "spec-policy-gap-unsupported-consent");
+    expect(sourceGap).toMatchObject({ gapKind: "source", citations: [] });
+
+    const specifiedResponse = runComplianceReview(
+      {
+        ...STARTER_FEATURE,
+        description: `${STARTER_FEATURE.description} Respond to requests within 20 days.`,
+      },
+      STARTER_SECTIONS,
+      null,
+      [],
+    );
+    expect(
+      specifiedResponse.spec.some(
+        (item) => item.id === "spec-policy-gap-unsupported-response-workflow",
+      ),
+    ).toBe(false);
+    expect(
+      specifiedResponse.spec.find((item) => item.id === "spec-policy-response-0")?.citations,
+    ).toEqual(responseDuty?.citations);
+  });
+
   it("deduplicates repeated excerpts and sources without losing exact source references", () => {
     const initial = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
     const repeatedSections = STARTER_SECTIONS.flatMap((section) => [
@@ -150,7 +194,9 @@ describe("LexForge compliance review engine", () => {
 
   it("marks unsupported claims as Not established by provided sources without inventing citations", () => {
     const review = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
-    const unsupported = review.matrix.filter((row) => row.kind === "unsupported");
+    const unsupported = review.matrix.filter(
+      (row) => row.kind === "unsupported" && row.gapKind !== "feature",
+    );
 
     expect(unsupported.length).toBeGreaterThan(0);
     for (const row of unsupported) {

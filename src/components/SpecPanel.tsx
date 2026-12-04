@@ -53,8 +53,8 @@ export function SpecPanel({ workarounds, spec, onSelectCitation }: SpecPanelProp
             Rights-Preserving Technical Workaround
           </h2>
           <p className="text-xs text-muted-foreground">
-            Engineering approaches that satisfy cited text in full without weakening statutory
-            rights or deadlines.
+            Proposed technical solutions, not guaranteed legal compliance. Cited rights and
+            deadlines must not be weakened.
           </p>
         </div>
 
@@ -105,14 +105,15 @@ export function SpecPanel({ workarounds, spec, onSelectCitation }: SpecPanelProp
             Short Architecture &amp; Policy Spec
           </h2>
           <p className="text-xs text-muted-foreground">
-            Drafted exclusively from cited excerpts. Uncovered areas remain explicitly unmarked.
+            Proposed architecture and policy controls based on cited excerpts, not guaranteed legal
+            compliance. Source gaps remain marked as not established.
           </p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="space-y-2.5 rounded-md border border-border bg-card p-4">
             <h3 className="border-b border-border pb-2 font-mono text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Architecture Controls
+              Proposed Architecture Controls
             </h3>
             {architectureItems.length === 0 ? (
               <p className="font-mono text-xs text-unsupported">{UNSUPPORTED_CLAIM_LABEL}</p>
@@ -124,11 +125,15 @@ export function SpecPanel({ workarounds, spec, onSelectCitation }: SpecPanelProp
                     <li
                       key={item.id}
                       className={
-                        isAffected ? "amended-highlight space-y-1.5 rounded-xs border p-2.5" : "space-y-1.5"
+                        isAffected
+                          ? "amended-highlight space-y-1.5 rounded-xs border p-2.5"
+                          : "space-y-1.5"
                       }
                     >
                       <p className="text-sm font-semibold text-foreground">{item.control}</p>
-                      <p className="text-xs leading-relaxed text-foreground/85">{item.requirement}</p>
+                      <p className="text-xs leading-relaxed text-foreground/85">
+                        {item.requirement}
+                      </p>
                       {item.impactNote === undefined ? null : (
                         <p className="text-[11px] font-medium text-amended">{item.impactNote}</p>
                       )}
@@ -145,7 +150,7 @@ export function SpecPanel({ workarounds, spec, onSelectCitation }: SpecPanelProp
 
           <div className="space-y-2.5 rounded-md border border-border bg-card p-4">
             <h3 className="border-b border-border pb-2 font-mono text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Policy Controls
+              Proposed Policy Controls
             </h3>
             {policyItems.length === 0 ? (
               <p className="font-mono text-xs text-unsupported">{UNSUPPORTED_CLAIM_LABEL}</p>
@@ -157,11 +162,15 @@ export function SpecPanel({ workarounds, spec, onSelectCitation }: SpecPanelProp
                     <li
                       key={item.id}
                       className={
-                        isAffected ? "amended-highlight space-y-1.5 rounded-xs border p-2.5" : "space-y-1.5"
+                        isAffected
+                          ? "amended-highlight space-y-1.5 rounded-xs border p-2.5"
+                          : "space-y-1.5"
                       }
                     >
                       <p className="text-sm font-semibold text-foreground">{item.control}</p>
-                      <p className="text-xs leading-relaxed text-foreground/85">{item.requirement}</p>
+                      <p className="text-xs leading-relaxed text-foreground/85">
+                        {item.requirement}
+                      </p>
                       {item.impactNote === undefined ? null : (
                         <p className="text-[11px] font-medium text-amended">{item.impactNote}</p>
                       )}

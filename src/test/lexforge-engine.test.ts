@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { runComplianceReview } from "@/lib/lexforge-engine";
+import { extractClauses } from "@/lib/lexforge-parser";
 import { STARTER_FEATURE, STARTER_SECTIONS } from "@/lib/lexforge-sample";
 import { UNSUPPORTED_CLAIM_LABEL } from "@/lib/lexforge-types";
 import type { StatuteSection } from "@/lib/lexforge-types";
@@ -13,7 +14,12 @@ describe("LexForge compliance review engine", () => {
     const citedRows = review.matrix.filter((row) => row.kind !== "unsupported");
     expect(citedRows.length).toBeGreaterThan(0);
 
-    for (const row of citedRows) {
+    const citedItems = [
+      ...citedRows,
+      ...review.workarounds,
+      ...review.spec.filter((item) => item.citations.length > 0),
+    ];
+    for (const row of citedItems) {
       expect(row.citations.length).toBeGreaterThan(0);
       for (const citation of row.citations) {
         const source = sectionById.get(citation.sectionId);
@@ -21,6 +27,125 @@ describe("LexForge compliance review engine", () => {
         expect(source?.exactText.includes(citation.exactQuote)).toBe(true);
       }
     }
+  });
+
+  it("separates Article 17(1) erasure without undue delay from Article 12(3) one-month response timing", () => {
+    const clauses = extractClauses(STARTER_SECTIONS).filter(
+      (clause) => clause.section.id === "sec-eu-gdpr-17",
+    );
+    const erasure = clauses.filter((clause) => clause.domain === "erasure");
+    const response = clauses.filter((clause) => clause.domain === "response");
+    expect(erasure).toHaveLength(1);
+    expect(erasure[0]?.isImmediate).toBe(true);
+    expect(erasure[0]?.duration).toBeNull();
+    expect(response).toHaveLength(1);
+    expect(response[0]?.duration?.days).toBe(30);
+    expect(response[0]?.exactQuote).toBe(
+      "The controller shall provide information on action taken on a request within one month (30 days) of receipt of the request.",
+    );
+  });
+
+  it("does not use the sample response period as a mandatory deletion deadline", () => {
+    const review = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
+    const deletionConflicts = review.matrix.filter(
+      (row) => row.topic === "Deletion deadline conflict",
+    );
+    expect(deletionConflicts).toHaveLength(1);
+    expect(deletionConflicts[0]?.citations[0]?.sectionId).toBe("sec-ca-ccpa-1798");
+    expect(deletionConflicts[0]?.claim).toContain("45 days");
+    expect(
+      review.matrix.some(
+        (row) => row.topic === "Possible undue delay in erasure" && row.kind === "conflict",
+      ),
+    ).toBe(true);
+    expect(
+      review.matrix.some(
+        (row) =>
+          row.topic === "Request response & information on action taken" &&
+          row.kind === "obligation",
+      ),
+    ).toBe(true);
+    expect(
+      review.matrix.some(
+        (row) => row.id === "unsupported-response-workflow" && row.kind === "unsupported",
+      ),
+    ).toBe(true);
+    expect(review.matrix.some((row) => row.topic === "Request response timing conflict")).toBe(
+      false,
+    );
+    const erasureSpecs = review.spec.filter((item) => item.id.includes("erasure"));
+    expect(erasureSpecs).toHaveLength(2);
+    expect(erasureSpecs.every((item) => !item.requirement.includes("30 days"))).toBe(true);
+    const responseSpec = review.spec.find((item) => item.id === "spec-arch-response-0");
+    expect(responseSpec?.citations).toHaveLength(1);
+    expect(responseSpec?.citations[0]?.exactQuote).toContain("provide information on action taken");
+  });
+
+  it("compares explicitly described response timing only against the response requirement", () => {
+    const review = runComplianceReview(
+      { name: "Request handling", description: "Respond to requests in 60-day batch jobs." },
+      STARTER_SECTIONS,
+      null,
+      [],
+    );
+    const conflicts = review.matrix.filter((row) => row.kind === "conflict");
+    const responseConflict = conflicts.find(
+      (row) => row.topic === "Request response timing conflict",
+    );
+    expect(responseConflict?.citations[0]?.exactQuote).toContain(
+      "provide information on action taken",
+    );
+    expect(conflicts.some((row) => row.topic === "Deletion deadline conflict")).toBe(false);
+    expect(conflicts.some((row) => row.topic === "Possible undue delay in erasure")).toBe(false);
+  });
+
+  it("deduplicates repeated excerpts and sources without losing exact source references", () => {
+    const initial = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
+    const repeatedSections = STARTER_SECTIONS.flatMap((section) => [
+      { ...section, exactText: `${section.exactText} ${section.exactText}` },
+      { ...section, id: `${section.id}-duplicate` },
+    ]);
+    const repeated = runComplianceReview(STARTER_FEATURE, repeatedSections, null, []);
+    expect(repeated.matrix).toEqual(initial.matrix);
+    expect(repeated.workarounds).toEqual(initial.workarounds);
+    expect(repeated.spec).toEqual(initial.spec);
+    for (const item of [...repeated.matrix, ...repeated.workarounds, ...repeated.spec]) {
+      const keys = item.citations.map((citation) =>
+        JSON.stringify([citation.jurisdiction, citation.sectionNumber, citation.exactQuote]),
+      );
+      expect(new Set(keys).size).toBe(keys.length);
+    }
+  });
+
+  it("does not turn descriptive keyword matches into statutory duties", () => {
+    const sources: ReadonlyArray<StatuteSection> = [
+      {
+        id: "descriptive",
+        jurisdiction: "Provided example",
+        sectionNumber: "Context",
+        exactText: "The analytics platform stores deletion request logs for 30 days.",
+        amended: false,
+        revision: 1,
+      },
+    ];
+    const review = runComplianceReview(STARTER_FEATURE, sources, null, []);
+    expect(review.matrix.every((row) => row.kind === "unsupported")).toBe(true);
+    expect(review.workarounds).toHaveLength(0);
+  });
+
+  it("does not treat key destruction as an established legal fulfillment method", () => {
+    const review = runComplianceReview(STARTER_FEATURE, STARTER_SECTIONS, null, []);
+    const erasureProposal = review.workarounds.find(
+      (item) => item.id === "workaround-crypto-shred",
+    );
+    expect(erasureProposal?.summary).toContain("not established as legally sufficient");
+    expect(erasureProposal?.safeguardsNote).toContain("not guaranteed legal compliance");
+    expect(erasureProposal?.summary).not.toContain("key destruction satisfies deletion");
+    expect(
+      review.spec
+        .filter((item) => item.layer === "architecture")
+        .every((item) => item.requirement.startsWith("Proposed technical solution:")),
+    ).toBe(true);
   });
 
   it("marks unsupported claims as Not established by provided sources without inventing citations", () => {
@@ -76,7 +201,9 @@ describe("LexForge compliance review engine", () => {
       return sec;
     });
 
-    const rerun = runComplianceReview(STARTER_FEATURE, amendedSections, initial, ["sec-eu-gdpr-17"]);
+    const rerun = runComplianceReview(STARTER_FEATURE, amendedSections, initial, [
+      "sec-eu-gdpr-17",
+    ]);
 
     expect(rerun.runNumber).toBe(2);
     expect(rerun.amendedSectionLabels).toContain("EU GDPR · Art. 17(1) & Art. 12(3)");

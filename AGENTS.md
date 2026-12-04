@@ -56,3 +56,4 @@ them unused.
 ## Architecture
 
 - Keep LexForge strictly client-side with no backend or external integrations: statutory parsing, conflict detection, spec drafting, and amendment diffing live in pure modules under `src/lib/lexforge-*.ts`, with browser-only `localStorage` persistence hydrated inside `useEffect` to stay SSR-safe.
+- Classify response clauses independently from erasure clauses and deduplicate by source identity plus exact excerpt, so response timing cannot leak into erasure controls and repeated pastes do not multiply findings.

@@ -23,7 +23,7 @@ function dedupeCitations(citations: ReadonlyArray<CitationRef>): ReadonlyArray<C
   const seen = new Set<string>();
   const unique: Array<CitationRef> = [];
   for (const cite of citations) {
-    const key = `${cite.sectionId}::${cite.exactQuote}`;
+    const key = JSON.stringify([cite.jurisdiction, cite.sectionNumber, cite.exactQuote]);
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(cite);
@@ -34,16 +34,21 @@ function dedupeCitations(citations: ReadonlyArray<CitationRef>): ReadonlyArray<C
 
 function formatObligationClaim(clause: ExtractedClause): string {
   const label = formatSectionLabel(clause.section);
-  if (clause.duration !== null && clause.isImmediate) {
-    return `${label} requires immediate action and fulfillment within ${clause.duration.raw}.`;
+  // Quote the duty rather than deriving extra conditions from domain keywords.
+  return `${label} states: “${clause.exactQuote}”`;
+}
+
+function erasureTarget(clauses: ReadonlyArray<ExtractedClause>): string {
+  const shortest = findShortestDuration(clauses);
+  const hasUndueDelayDuty = clauses.some((clause) => clause.isImmediate);
+  const explicitTarget =
+    shortest === null ? null : `within ${shortest.raw} where that excerpt applies`;
+  if (hasUndueDelayDuty) {
+    return explicitTarget === null
+      ? "without undue delay"
+      : `without undue delay, and ${explicitTarget}`;
   }
-  if (clause.duration !== null) {
-    return `${label} establishes a ${clause.duration.raw} statutory timeframe for ${domainLabel(clause.domain).toLowerCase()}.`;
-  }
-  if (clause.isProhibition) {
-    return `${label} prohibits or restricts ${domainLabel(clause.domain).toLowerCase()} unless cited statutory conditions are met.`;
-  }
-  return `${label} imposes a mandatory ${domainLabel(clause.domain).toLowerCase()} duty.`;
+  return explicitTarget ?? "according to the cited erasure terms";
 }
 
 function buildMatrixRows(
@@ -63,27 +68,68 @@ function buildMatrixRows(
   const erasureClauses = byDomain.get("erasure") ?? [];
   const retentionClauses = byDomain.get("retention") ?? [];
 
-  for (const clause of erasureClauses) {
-    const featureDelay = signals.batchDelayDays ?? signals.longestRetentionDays;
-    if (clause.duration !== null && featureDelay !== null && featureDelay.days > clause.duration.days) {
+  for (const [index, clause] of erasureClauses.entries()) {
+    const featureDelay = signals.batchDelayDays;
+    if (
+      clause.duration !== null &&
+      featureDelay !== null &&
+      featureDelay.days > clause.duration.days
+    ) {
       rows.push({
-        id: `conflict-deadline-${clause.section.id}`,
+        id: `conflict-deadline-${clause.section.id}-${index}`,
         topic: "Deletion deadline conflict",
         kind: "conflict",
-        claim: `Feature timing (${featureDelay.raw}) exceeds the cited ${clause.duration.raw} deadline in ${formatSectionLabel(clause.section)}.`,
+        claim: `Possible conflict: the described deletion timing (${featureDelay.raw}) exceeds the explicit ${clause.duration.raw} erasure timeframe in the pasted excerpt from ${formatSectionLabel(clause.section)}; applicability requires review.`,
+        citations: [toCitation(clause)],
+        impact: "none",
+      });
+    } else if (clause.isImmediate && featureDelay !== null) {
+      rows.push({
+        id: `conflict-undue-delay-${clause.section.id}-${index}`,
+        topic: "Possible undue delay in erasure",
+        kind: "conflict",
+        claim: `Possible conflict: a ${featureDelay.raw} deletion batch may delay erasure required without undue delay by ${formatSectionLabel(clause.section)}. This excerpt does not establish a fixed numeric deletion deadline.`,
         citations: [toCitation(clause)],
         impact: "none",
       });
     } else if (signals.mentionsAppendOnly) {
       rows.push({
-        id: `conflict-immutable-${clause.section.id}`,
+        id: `conflict-immutable-${clause.section.id}-${index}`,
         topic: "Immutable storage vs. erasure right",
         kind: "conflict",
-        claim: `Append-only storage in the feature conflicts with the erasure obligation in ${formatSectionLabel(clause.section)}.`,
+        claim: `Possible conflict: append-only storage may obstruct the cited erasure duty in ${formatSectionLabel(clause.section)}; whether effective erasure is available is not established by the feature description.`,
         citations: [toCitation(clause)],
         impact: "none",
       });
     }
+  }
+
+  const responseClauses = byDomain.get("response") ?? [];
+  for (const [index, clause] of responseClauses.entries()) {
+    if (
+      clause.duration !== null &&
+      signals.responseDelayDays !== null &&
+      signals.responseDelayDays.days > clause.duration.days
+    ) {
+      rows.push({
+        id: `conflict-response-${clause.section.id}-${index}`,
+        topic: "Request response timing conflict",
+        kind: "conflict",
+        claim: `Possible conflict: the described response timing (${signals.responseDelayDays.raw}) exceeds the cited ${clause.duration.raw} response period in ${formatSectionLabel(clause.section)}. This is a response requirement, not a deletion deadline.`,
+        citations: [toCitation(clause)],
+        impact: "none",
+      });
+    }
+  }
+  if (responseClauses.length > 0 && signals.responseDelayDays === null && featureHasText) {
+    rows.push({
+      id: "unsupported-response-workflow",
+      topic: "Response workflow timing — feature gap",
+      kind: "unsupported",
+      claim: UNSUPPORTED_CLAIM_LABEL,
+      citations: [],
+      impact: "none",
+    });
   }
 
   if (erasureClauses.length > 0 && retentionClauses.length > 0) {
@@ -94,7 +140,7 @@ function buildMatrixRows(
         id: `conflict-cross-${firstErasure.section.id}-${firstRetention.section.id}`,
         topic: "Cross-statute erasure vs. retention",
         kind: "conflict",
-        claim: `Erasure duty under ${formatSectionLabel(firstErasure.section)} intersects with mandatory record retention under ${formatSectionLabel(firstRetention.section)}; records must be cleanly separated rather than overriding either duty.`,
+        claim: `Possible conflict if the same records are subject to both the cited erasure duty under ${formatSectionLabel(firstErasure.section)} and retention duty under ${formatSectionLabel(firstRetention.section)}. Their overlap and resolution are not established by these excerpts alone.`,
         citations: dedupeCitations([toCitation(firstErasure), toCitation(firstRetention)]),
         impact: "none",
       });
@@ -107,7 +153,8 @@ function buildMatrixRows(
       id: "conflict-consent-optin",
       topic: "Consent requirement conflict",
       kind: "conflict",
-      claim: "Feature collects or processes data without prior opt-in, conflicting with cited consent requirements.",
+      claim:
+        "Possible conflict: processing without prior opt-in may be inconsistent with the quoted consent terms; applicability and conditions require review.",
       citations: dedupeCitations(consentClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -119,7 +166,8 @@ function buildMatrixRows(
       id: "conflict-transfer-region",
       topic: "Cross-border replication conflict",
       kind: "conflict",
-      claim: "Feature replicates data across regions, triggering cited cross-border transfer restrictions.",
+      claim:
+        "Possible conflict: cross-region replication may engage the quoted transfer terms; applicability and conditions require review.",
       citations: dedupeCitations(transferClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -131,7 +179,8 @@ function buildMatrixRows(
       id: "conflict-security-encryption",
       topic: "Security safeguard conflict",
       kind: "conflict",
-      claim: "Unencrypted storage described in the feature conflicts with cited security obligations.",
+      claim:
+        "Possible conflict: unencrypted storage may be inconsistent with the quoted security terms; required safeguards need review.",
       citations: dedupeCitations(securityClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -143,26 +192,28 @@ function buildMatrixRows(
       id: "conflict-automated-review",
       topic: "Automated processing conflict",
       kind: "conflict",
-      claim: "Automated processing without human review conflicts with cited statutory safeguards.",
+      claim:
+        "Possible conflict: the described automated processing may be inconsistent with the quoted safeguards; applicability requires review.",
       citations: dedupeCitations(automatedClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
   }
 
   const seenObligationKey = new Set<string>();
-  for (const clause of clauses) {
-    const key = `obligation-${clause.section.id}-${clause.domain}`;
+  for (const [index, clause] of clauses.entries()) {
+    const key = JSON.stringify([
+      clause.section.jurisdiction,
+      clause.section.sectionNumber,
+      clause.exactQuote,
+    ]);
     if (!seenObligationKey.has(key)) {
       seenObligationKey.add(key);
-      const sameGroup = clauses.filter(
-        (item) => item.section.id === clause.section.id && item.domain === clause.domain,
-      );
       rows.push({
-        id: key,
+        id: `obligation-${clause.section.id}-${clause.domain}-${index}`,
         topic: domainLabel(clause.domain),
         kind: "obligation",
         claim: formatObligationClaim(clause),
-        citations: dedupeCitations(sameGroup.map((item) => toCitation(item))),
+        citations: [toCitation(clause)],
         impact: "none",
       });
     }
@@ -206,9 +257,7 @@ function buildWorkarounds(clauses: ReadonlyArray<ExtractedClause>): ReadonlyArra
   const transferClauses = clauses.filter((clause) => clause.domain === "transfer");
 
   if (erasureClauses.length > 0) {
-    const shortest = findShortestDuration(erasureClauses);
-    const deadlineText =
-      shortest === null ? "without undue delay" : `${shortest.raw} (strictest cited deadline)`;
+    const deadlineText = erasureTarget(erasureClauses);
     const combinedCites = dedupeCitations(
       [...erasureClauses, ...retentionClauses].map((clause) => toCitation(clause)),
     );
@@ -218,9 +267,9 @@ function buildWorkarounds(clauses: ReadonlyArray<ExtractedClause>): ReadonlyArra
       title: "Per-subject cryptographic erasure with segregated retention ledger",
       summary:
         retentionClauses.length > 0
-          ? `Encrypt user activity logs and backups with per-subject KMS keys so key destruction satisfies deletion across append-only storage within ${deadlineText}, while storing only minimal statutory tax/invoice fields in a separate immutable billing ledger.`
-          : `Encrypt user records with per-subject KMS keys and replace delayed batch purges with an event-driven deletion queue that completes key destruction and downstream processor propagation within ${deadlineText}.`,
-      safeguardsNote: `Preserves full statutory erasure rights and meets ${deadlineText} in full without delaying or narrowing user requests.`,
+          ? `Proposed technical solution: use an event-driven erasure queue targeting completion ${deadlineText}, assess per-subject encryption and key destruction for logs and backups, and segregate records covered by cited retention duties. Key destruction alone is not established as legally sufficient by these excerpts.`
+          : `Proposed technical solution: replace delayed batch purges with an event-driven erasure queue targeting completion ${deadlineText}; assess per-subject key revocation and downstream deletion. The excerpts do not establish that key destruction alone fulfills erasure.`,
+      safeguardsNote: `Design constraint: preserves cited erasure rights and deadlines without business-convenience deferral. Proposed technical solution, not guaranteed legal compliance; validate effectiveness and applicability.`,
       citations: combinedCites,
       impact: "none",
     });
@@ -231,8 +280,9 @@ function buildWorkarounds(clauses: ReadonlyArray<ExtractedClause>): ReadonlyArra
       id: "workaround-consent-gate",
       title: "Ingestion-time consent enforcement gate",
       summary:
-        "Evaluate a verifiable consent token before telemetry ingestion or downstream dispatch, blocking collection by default until affirmative authorization is logged and revoking pipelines immediately on withdrawal.",
-      safeguardsNote: "Preserves cited consent and opt-in/opt-out rights in full without default-on workarounds.",
+        "Proposed technical solution: evaluate a consent gate before ingestion or downstream dispatch, with authorization and withdrawal handling mapped to the exact cited terms.",
+      safeguardsNote:
+        "Design constraint: preserves cited consent rights. Proposed technical solution, not guaranteed legal compliance; validate the gate against the quoted conditions.",
       citations: dedupeCitations(consentClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -243,8 +293,9 @@ function buildWorkarounds(clauses: ReadonlyArray<ExtractedClause>): ReadonlyArra
       id: "workaround-region-pinning",
       title: "Jurisdiction-pinned storage and transfer policy router",
       summary:
-        "Pin raw user telemetry to regional shards matching the subject's jurisdiction and block cross-region replication unless the cited statutory transfer safeguard is verified.",
-      safeguardsNote: "Maintains full cited cross-border protections without bypassing regional restrictions.",
+        "Proposed technical solution: assess region-pinned storage and a transfer policy router against the quoted transfer terms before enabling cross-region replication.",
+      safeguardsNote:
+        "Design constraint: preserves cited transfer protections. Proposed technical solution, not guaranteed legal compliance; validate applicability and safeguards.",
       citations: dedupeCitations(transferClauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -255,8 +306,9 @@ function buildWorkarounds(clauses: ReadonlyArray<ExtractedClause>): ReadonlyArra
       id: "workaround-policy-enforcement",
       title: "Automated statutory control gate",
       summary:
-        "Bind each cited statutory rule to an explicit service-level policy check and automated compliance audit log so engineering controls enforce every cited requirement before release.",
-      safeguardsNote: "Enforces cited obligations in full without relaxing statutory deadlines or individual rights.",
+        "Proposed technical solution: map each quoted duty to an explicit service-level policy check and an audit log for review before release.",
+      safeguardsNote:
+        "Design constraint: preserves cited deadlines and individual rights. Proposed technical solution, not guaranteed legal compliance; controls need validation.",
       citations: dedupeCitations(clauses.map((clause) => toCitation(clause))),
       impact: "none",
     });
@@ -279,15 +331,14 @@ function buildSpec(
 
   const erasure = byDomain.get("erasure") ?? [];
   if (erasure.length > 0) {
-    const shortest = findShortestDuration(erasure);
-    const targetText = shortest === null ? "without undue delay" : `within ${shortest.raw}`;
+    const targetText = erasureTarget(erasure);
     const cites = dedupeCitations(erasure.map((clause) => toCitation(clause)));
     spec.push(
       {
         id: "spec-arch-erasure",
         layer: "architecture",
         control: "Deletion & crypto-shredding pipeline",
-        requirement: `Execute automated deletion jobs and per-subject key revocation ${targetText}, including downstream service-provider cascade calls.`,
+        requirement: `Proposed technical solution: schedule deletion jobs ${targetText}; assess key revocation and downstream propagation against the cited erasure terms, without assuming key destruction is legally sufficient.`,
         citations: cites,
         impact: "none",
       },
@@ -295,7 +346,34 @@ function buildSpec(
         id: "spec-policy-erasure",
         layer: "policy",
         control: "Erasure request SLA & confirmation",
-        requirement: `Verify and fulfill user deletion requests ${targetText} with status confirmation and zero business-convenience deferral.`,
+        requirement: `Proposed policy: target erasure ${targetText}, with no business-convenience deferral. Keep response tracking separate from erasure completion.`,
+        citations: cites,
+        impact: "none",
+      },
+    );
+  }
+
+  const response = byDomain.get("response") ?? [];
+  for (const [index, clause] of response.entries()) {
+    const target =
+      clause.duration === null
+        ? "according to the quoted response terms"
+        : `within ${clause.duration.raw}`;
+    const cites = [toCitation(clause)];
+    spec.push(
+      {
+        id: `spec-arch-response-${index}`,
+        layer: "architecture",
+        control: "Separate request-response tracker",
+        requirement: `Proposed technical solution: track and send information on action taken ${target}, independently of erasure completion. Do not convert the response period into a deletion deadline.`,
+        citations: cites,
+        impact: "none",
+      },
+      {
+        id: `spec-policy-response-${index}`,
+        layer: "policy",
+        control: "Response timing & action information",
+        requirement: `Proposed policy: document information on action taken ${target} under the quoted response terms, separately from the erasure duty.`,
         citations: cites,
         impact: "none",
       },
@@ -312,7 +390,7 @@ function buildSpec(
         id: "spec-arch-retention",
         layer: "architecture",
         control: "Segregated statutory records vault",
-        requirement: `Isolate required financial/statutory records from general analytics stores and retain them intact ${periodText}.`,
+        requirement: `Proposed technical solution: isolate records covered by the quoted retention duty from analytics and configure retention ${periodText}, subject to applicability review.`,
         citations: cites,
         impact: "none",
       },
@@ -320,7 +398,7 @@ function buildSpec(
         id: "spec-policy-retention",
         layer: "policy",
         control: "Retention scope boundary",
-        requirement: `Limit immutable retention strictly to records required by cited text ${periodText}; exclude non-essential behavioral logs.`,
+        requirement: `Proposed policy: map retention ${periodText} to the records specified by the excerpt; do not assume unrelated behavioral logs fall within that scope.`,
         citations: cites,
         impact: "none",
       },
@@ -345,7 +423,7 @@ function buildSpec(
           id: `spec-arch-${domain}`,
           layer: "architecture",
           control: `${domainLabel(domain)} control`,
-          requirement: `Implement runtime enforcement checks satisfying the cited ${domainLabel(domain).toLowerCase()} terms before data processing proceeds.`,
+          requirement: `Proposed technical solution: map runtime checks to the exact quoted ${domainLabel(domain).toLowerCase()} terms; validate them rather than assuming legal compliance.`,
           citations: cites,
           impact: "none",
         },
@@ -353,7 +431,7 @@ function buildSpec(
           id: `spec-policy-${domain}`,
           layer: "policy",
           control: `${domainLabel(domain)} operating policy`,
-          requirement: `Document auditable procedures enforcing every obligation quoted in the cited ${domainLabel(domain).toLowerCase()} section(s).`,
+          requirement: `Proposed policy: document procedures addressing the quoted ${domainLabel(domain).toLowerCase()} terms, with applicability and effectiveness review.`,
           citations: cites,
           impact: "none",
         },

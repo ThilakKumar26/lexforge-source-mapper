@@ -20,7 +20,7 @@ function kindBadge(kind: MatrixRowKind): ReactElement {
   if (kind === "obligation") {
     return (
       <span className="inline-flex rounded-xs border border-obligation-border bg-obligation-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-obligation">
-        Obligation
+        Statutory obligation
       </span>
     );
   }

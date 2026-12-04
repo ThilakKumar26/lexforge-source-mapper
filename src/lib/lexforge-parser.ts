@@ -2,6 +2,7 @@ import type { CitationRef, ProductFeature, StatuteSection } from "./lexforge-typ
 
 export type ComplianceDomain =
   | "erasure"
+  | "response"
   | "retention"
   | "consent"
   | "notice"
@@ -29,6 +30,7 @@ export interface FeatureSignals {
   readonly domains: ReadonlyArray<ComplianceDomain>;
   readonly longestRetentionDays: DurationMatch | null;
   readonly batchDelayDays: DurationMatch | null;
+  readonly responseDelayDays: DurationMatch | null;
   readonly mentionsAppendOnly: boolean;
   readonly mentionsNoOptIn: boolean;
   readonly mentionsCrossBorder: boolean;
@@ -44,6 +46,12 @@ interface DomainRule {
 
 const DOMAIN_RULES: ReadonlyArray<DomainRule> = [
   {
+    domain: "response",
+    label: "Request response & information on action taken",
+    pattern:
+      /\b(provide information on action taken|respond|response|reply|acknowledg(e|ment))\b/iu,
+  },
+  {
     domain: "erasure",
     label: "Data erasure & deletion",
     pattern: /\b(eras(e|ure)|delet(e|ion)|right to be forgotten|purge|remove personal)\b/iu,
@@ -51,32 +59,38 @@ const DOMAIN_RULES: ReadonlyArray<DomainRule> = [
   {
     domain: "retention",
     label: "Record retention & preservation",
-    pattern: /\b(retain|retention|preserv(e|ation)|books of account|invoice|ledger|archive|keep records)\b/iu,
+    pattern:
+      /\b(retain|retention|preserv(e|ation)|books of account|invoice|ledger|archive|keep records)\b/iu,
   },
   {
     domain: "consent",
     label: "User consent & opt-in / opt-out",
-    pattern: /\b(consent|opt[\s-]?in|opt[\s-]?out|withdraw|prior authorization|affirmative permission)\b/iu,
+    pattern:
+      /\b(consent|opt[\s-]?in|opt[\s-]?out|withdraw|prior authorization|affirmative permission)\b/iu,
   },
   {
     domain: "transfer",
     label: "Cross-border data transfer",
-    pattern: /\b(cross[\s-]?border|third country|international transfer|adequacy|outside the|across regions|data localization)\b/iu,
+    pattern:
+      /\b(cross[\s-]?border|third country|international transfer|adequacy|outside the|across regions|data localization)\b/iu,
   },
   {
     domain: "notice",
     label: "Disclosure & breach notification",
-    pattern: /\b(notif(y|ication)|disclos(e|ure)|inform the|privacy notice|data breach|transparency)\b/iu,
+    pattern:
+      /\b(notif(y|ication)|disclos(e|ure)|inform the|privacy notice|data breach|transparency)\b/iu,
   },
   {
     domain: "security",
     label: "Security & encryption safeguards",
-    pattern: /\b(encrypt(ion|ed)?|pseudonymi[sz]|safeguard|security measure|access control|unencrypted|plaintext)\b/iu,
+    pattern:
+      /\b(encrypt(ion|ed)?|pseudonymi[sz]|safeguard|security measure|access control|unencrypted|plaintext)\b/iu,
   },
   {
     domain: "automated",
     label: "Automated decision-making & profiling",
-    pattern: /\b(automated decision|profil(e|ing)|algorithmic|human review|human intervention|scoring)\b/iu,
+    pattern:
+      /\b(automated decision|profil(e|ing)|algorithmic|human review|human intervention|scoring)\b/iu,
   },
   {
     domain: "access",
@@ -89,7 +103,8 @@ const DURATION_REGEX = /(\d+)[\s-]*(hour|hours|day|days|week|weeks|month|months|
 const ONE_MONTH_REGEX = /\bone\s+month\b/iu;
 const IMMEDIATE_REGEX = /\b(without undue delay|immediately|promptly)\b/iu;
 const PROHIBITION_REGEX = /\b(shall not|must not|may not|prohibited|unlawful|without prior)\b/iu;
-const MANDATE_REGEX = /\b(shall|must|required to|obligation|has the right|entitled to|may request|prohibited)\b/iu;
+const MANDATE_REGEX =
+  /\b(shall|must|required to|obligation|has the right|entitled to|may request|prohibited)\b/iu;
 
 export function domainLabel(domain: ComplianceDomain): string {
   const found = DOMAIN_RULES.find((rule) => rule.domain === domain);
@@ -155,12 +170,13 @@ function detectDomains(text: string): ReadonlyArray<ComplianceDomain> {
   return matched;
 }
 
-export function extractClauses(sections: ReadonlyArray<StatuteSection>): ReadonlyArray<ExtractedClause> {
+export function extractClauses(
+  sections: ReadonlyArray<StatuteSection>,
+): ReadonlyArray<ExtractedClause> {
   const clauses: Array<ExtractedClause> = [];
+  const seen = new Set<string>();
   for (const section of sections) {
     const sentences = splitVerbatimSentences(section.exactText);
-    const sectionDomains = detectDomains(section.exactText);
-    const fallbackDomain = sectionDomains[0] ?? "general";
 
     for (const sentence of sentences) {
       const domains = detectDomains(sentence);
@@ -173,22 +189,26 @@ export function extractClauses(sections: ReadonlyArray<StatuteSection>): Readonl
       const isProhibition = PROHIBITION_REGEX.test(sentence);
       const isMandate = MANDATE_REGEX.test(sentence);
 
-      if (domains.length > 0) {
-        for (const domain of domains) {
-          clauses.push({
-            section,
-            exactQuote: sentence,
-            domain,
-            duration: shortestDuration,
-            isImmediate,
-            isProhibition,
-          });
+      if (!isMandate && !isProhibition) {
+        continue;
+      }
+
+      // A request-response period is not an erasure deadline, even in a section about erasure.
+      const clauseDomains: ReadonlyArray<ComplianceDomain> = domains.includes("response")
+        ? ["response"]
+        : domains.length > 0
+          ? domains
+          : ["general"];
+      for (const domain of clauseDomains) {
+        const key = JSON.stringify([section.jurisdiction, section.sectionNumber, sentence, domain]);
+        if (seen.has(key)) {
+          continue;
         }
-      } else if (isMandate || shortestDuration !== null || sentences.length === 1) {
+        seen.add(key);
         clauses.push({
           section,
           exactQuote: sentence,
-          domain: fallbackDomain,
+          domain,
           duration: shortestDuration,
           isImmediate,
           isProhibition,
@@ -209,12 +229,20 @@ export function analyzeFeature(feature: ProductFeature): FeatureSignals {
 
   let longestRetentionDays: DurationMatch | null = null;
   let batchDelayDays: DurationMatch | null = null;
+  let responseDelayDays: DurationMatch | null = null;
 
   for (const clauseText of clauses) {
     const durations = parseDurations(clauseText);
+    const isResponse = detectDomains(clauseText).includes("response");
     for (const dur of durations) {
+      if (isResponse && (responseDelayDays === null || dur.days > responseDelayDays.days)) {
+        responseDelayDays = dur;
+      }
       if (
-        /\b(batch|delet|eras|fulfill|process|delay|quarterly|request)\b/iu.test(clauseText) &&
+        !isResponse &&
+        /\b(batch|delete|deletion|erase|erasure|fulfill|process|delay|quarterly|request)\b/iu.test(
+          clauseText,
+        ) &&
         (batchDelayDays === null || dur.days > batchDelayDays.days)
       ) {
         batchDelayDays = dur;
@@ -232,19 +260,26 @@ export function analyzeFeature(feature: ProductFeature): FeatureSignals {
     domains,
     longestRetentionDays,
     batchDelayDays,
-    mentionsAppendOnly: /\b(append[\s-]?only|immutable|write[\s-]?once|cannot delete|backup snapshot)\b/iu.test(
+    responseDelayDays,
+    mentionsAppendOnly:
+      /\b(append[\s-]?only|immutable|write[\s-]?once|cannot delete|backup snapshot)\b/iu.test(
+        combined,
+      ),
+    mentionsNoOptIn:
+      /\b(without prior opt[\s-]?in|without consent|default[\s-]?on|pre[\s-]?checked|auto[\s-]?enroll|no opt[\s-]?out)\b/iu.test(
+        combined,
+      ),
+    mentionsCrossBorder:
+      /\b(across regions|cross[\s-]?border|global replicat|third countr|international|multi[\s-]?region)\b/iu.test(
+        combined,
+      ),
+    mentionsAutomatedDecision:
+      /\b(automated decision|auto[\s-]?reject|profil(e|ing)|scoring|without human)\b/iu.test(
+        combined,
+      ),
+    mentionsUnencrypted: /\b(plaintext|unencrypted|clear[\s-]?text|no encryption)\b/iu.test(
       combined,
     ),
-    mentionsNoOptIn: /\b(without prior opt[\s-]?in|without consent|default[\s-]?on|pre[\s-]?checked|auto[\s-]?enroll|no opt[\s-]?out)\b/iu.test(
-      combined,
-    ),
-    mentionsCrossBorder: /\b(across regions|cross[\s-]?border|global replicat|third countr|international|multi[\s-]?region)\b/iu.test(
-      combined,
-    ),
-    mentionsAutomatedDecision: /\b(automated decision|auto[\s-]?reject|profil(e|ing)|scoring|without human)\b/iu.test(
-      combined,
-    ),
-    mentionsUnencrypted: /\b(plaintext|unencrypted|clear[\s-]?text|no encryption)\b/iu.test(combined),
   };
 }
 
@@ -257,7 +292,9 @@ export function toCitation(clause: ExtractedClause): CitationRef {
   };
 }
 
-export function findShortestDuration(clauses: ReadonlyArray<ExtractedClause>): DurationMatch | null {
+export function findShortestDuration(
+  clauses: ReadonlyArray<ExtractedClause>,
+): DurationMatch | null {
   let shortest: DurationMatch | null = null;
   for (const clause of clauses) {
     if (clause.duration !== null && (shortest === null || clause.duration.days < shortest.days)) {

@@ -52,3 +52,7 @@ belong to this project, so change one only when the user asks for a different
 standard. Only Oxlint loads `tools/oxlint/`, `@cloudflare/oxlint-config`,
 `@oxlint/plugins` and `oxlint-tsgolint`, so keep them even when a tool reports
 them unused.
+
+## Architecture
+
+- Keep LexForge strictly client-side with no backend or external integrations: statutory parsing, conflict detection, spec drafting, and amendment diffing live in pure modules under `src/lib/lexforge-*.ts`, with browser-only `localStorage` persistence hydrated inside `useEffect` to stay SSR-safe.
